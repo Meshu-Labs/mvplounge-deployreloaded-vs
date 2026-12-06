@@ -1127,6 +1127,9 @@ export abstract class AsyncFileClientPluginBase<TTarget extends deploy_targets.T
                     const REMOTE_DIR = '/' + FILE.path;
 
                     await FILE.onBeforeUpload(REMOTE_DIR);
+                    if (context.isCancelling) {
+                        break;
+                    }
 
                     await conn.client.uploadFile(
                         conn.getDir(FILE.path) + '/' + FILE.name,

@@ -18,6 +18,7 @@
  */
 
 const CompareVersion = require('compare-versions');
+import * as deploy_activities from './activities';
 import * as deploy_api from './api';
 import * as deploy_commands from './commands';
 import * as deploy_compare from './compare';
@@ -552,6 +553,11 @@ async function activateExtension(context: vscode.ExtensionContext) {
         );
 
         outputChannel.hide();
+    });
+
+    // deployment activities
+    WF.next(() => {
+        deploy_activities.registerActivities(context);
     });
 
     // workspace (folders)

@@ -17,6 +17,7 @@
 
 import * as _ from 'lodash';
 import * as Crypto from 'crypto';
+import * as deploy_activities from './activities';
 import * as deploy_contracts from './contracts';
 import * as deploy_delete from './delete';
 import * as deploy_files from './files';
@@ -405,10 +406,21 @@ export async function deployFileList(context: vscode.ExtensionContext) {
  */
 export async function deployFilesTo(files: string[],
                                     target: deploy_targets.Target,
-                                    fileListReloader: deploy_contracts.Reloader<string>) {
+                                    fileListReloader: deploy_contracts.Reloader<string>,
+                                    activity?: deploy_activities.ActivityHandle,
+                                    deployIfNewer = false) {
     const ME: deploy_workspaces.Workspace = this;
+    const ACTIVITY = activity || deploy_activities.getActivityForWorkspace(ME);
+    if (ACTIVITY) {
+        ACTIVITY.stage('Queued', 'Waiting for the workspace deployment queue');
+    }
 
     await ME.deployQueue.add(async () => {
+        if (ACTIVITY && !(await ACTIVITY.checkpoint())) {
+            ACTIVITY.canceled();
+            return;
+        }
+        ACTIVITY && ACTIVITY.stage('Preparing target', 'Running target operations and resolving upload mapping');
         await deploy_helpers.withProgress(async (progress) => {
             await deploy_helpers.applyFuncFor(
                 deployFilesToWithProgress,
@@ -416,7 +428,9 @@ export async function deployFilesTo(files: string[],
             )(progress,
               files,
               target,
-              fileListReloader);
+              fileListReloader,
+              ACTIVITY,
+              deployIfNewer);
         }, {
             location: vscode.ProgressLocation.Notification,
             cancellable: true,
@@ -428,10 +442,13 @@ export async function deployFilesTo(files: string[],
 async function deployFilesToWithProgress(progress: deploy_helpers.ProgressContext,
                                          files: string[],
                                          target: deploy_targets.Target,
-                                         fileListReloader: deploy_contracts.Reloader<string>) {
+                                         fileListReloader: deploy_contracts.Reloader<string>,
+                                         activity?: deploy_activities.ActivityHandle,
+                                         deployIfNewer = false) {
     const ME: deploy_workspaces.Workspace = this;
 
     target = ME.prepareTarget(target);
+    const ACTIVITY = activity || deploy_activities.getActivityForWorkspace(ME);
 
     if (ME.isInFinalizeState) {
         return;
@@ -484,6 +501,10 @@ async function deployFilesToWithProgress(progress: deploy_helpers.ProgressContex
     if (files.length < 1) {
         return;
     }
+    if (ACTIVITY && !(await ACTIVITY.checkpoint())) {
+        ACTIVITY.canceled();
+        return;
+    }
 
     if (!target) {
         return;
@@ -523,11 +544,70 @@ async function deployFilesToWithProgress(progress: deploy_helpers.ProgressContex
     const SYNC_WHEN_STATES = ME.syncWhenOpenStates;
 
     const MAPPING_SCOPE_DIRS = await deploy_targets.getScopeDirectoriesForTargetFolderMappings(target);
+    let skippedFileCount = 0;
+    const MATCHED_FILE_COUNT = files.length;
+    const TARGET_SETTINGS: any = target;
+    if (deployIfNewer && 'local' === deploy_helpers.normalizeString(TARGET_SETTINGS.type)
+            && !TARGET_SETTINGS.transformer && TARGET_SETTINGS.dir) {
+        ACTIVITY && ACTIVITY.stage('Comparing files', `Checking ${MATCHED_FILE_COUNT} matched file(s)`);
+        const changedFiles: string[] = [];
+        const TARGET_DIR = Path.resolve(TARGET_SETTINGS.dir);
+        for (let index = 0; index < files.length; ++index) {
+            if (ACTIVITY && !(await ACTIVITY.checkpoint())) {
+                ACTIVITY.canceled();
+                return;
+            }
+            const sourceFile = files[index];
+            const NAME_AND_PATH = deploy_targets.getNameAndPathForFileDeployment(
+                target,
+                sourceFile,
+                MAPPING_SCOPE_DIRS
+            );
+            if (false === NAME_AND_PATH) {
+                ++skippedFileCount;
+                continue;
+            }
+            const targetFile = Path.join(TARGET_DIR, NAME_AND_PATH.path, NAME_AND_PATH.name);
+            let unchanged = false;
+            if (await deploy_helpers.exists(targetFile)) {
+                try {
+                    const [sourceStats, targetStats] = await Promise.all([
+                        deploy_helpers.lstat(sourceFile),
+                        deploy_helpers.lstat(targetFile),
+                    ]);
+                    unchanged = sourceStats.size === targetStats.size
+                        && targetStats.mtime.getTime() >= sourceStats.mtime.getTime();
+                }
+                catch (e) {
+                    unchanged = false;
+                }
+            }
+            if (unchanged) {
+                ++skippedFileCount;
+            } else {
+                changedFiles.push(sourceFile);
+            }
+            if (ACTIVITY && (index + 1) % 100 === 0) {
+                ACTIVITY.update(`Compared ${index + 1}/${MATCHED_FILE_COUNT}; ${skippedFileCount} unchanged`);
+                progress.baseContext.report({
+                    message: `Compared ${index + 1}/${MATCHED_FILE_COUNT}; ${skippedFileCount} unchanged`,
+                });
+            }
+        }
+        files = changedFiles;
+        ACTIVITY && ACTIVITY.update(`${files.length} file(s) need transfer; ${skippedFileCount} unchanged`);
+    }
+
+    if (files.length < 1) {
+        ACTIVITY && ACTIVITY.setTotalFiles(0, skippedFileCount);
+        return;
+    }
 
     const CANCELLATION_SOURCE = new vscode.CancellationTokenSource();
     
     progress.cancellationToken.onCancellationRequested(() => {
         try {
+            ACTIVITY && ACTIVITY.cancel();
             CANCELLATION_SOURCE.cancel();
         }
         catch (e) {
@@ -554,20 +634,24 @@ async function deployFilesToWithProgress(progress: deploy_helpers.ProgressContex
     try {
         const ITEMS_FOR_PROGRESS: any[] = [];
         const TOTAL_COUNT = files.length * PLUGINS.length;
-        const INCREMENT = TOTAL_COUNT > 0 ? (1.0 / TOTAL_COUNT * 100.0)
-                                          : 0;
-        const UPDATE_PROGRESS = (item: any, msg: string) => {
-            let inc: number;
-            if (ITEMS_FOR_PROGRESS.indexOf(item) < 0) {
+        const INCREMENT = TOTAL_COUNT > 0 ? 100 / TOTAL_COUNT : 0;
+        const UPDATE_PROGRESS = (item: any, msg: string, completed = false) => {
+            if (completed && ITEMS_FOR_PROGRESS.indexOf(item) < 0) {
                 ITEMS_FOR_PROGRESS.push(item);
-                inc = INCREMENT;
+                progress.baseContext.report({
+                    increment: INCREMENT,
+                    message: `${Math.round((ITEMS_FOR_PROGRESS.length / TOTAL_COUNT) * 100)}% ${msg}`,
+                });
+                return;
             }
 
             progress.baseContext.report({
-                // increment: inc,
                 message: msg,
             });
         };
+        if (ACTIVITY) {
+            ACTIVITY.setTotalFiles(TOTAL_COUNT, skippedFileCount);
+        }
 
         while (PLUGINS.length > 0) {
             if (CANCELLATION_SOURCE.token.isCancellationRequested) {
@@ -659,6 +743,14 @@ async function deployFilesToWithProgress(progress: deploy_helpers.ProgressContex
 
                     const LF = new deploy_plugins.LocalFileToUpload(ME, f, NAME_AND_PATH);
                     LF.onBeforeUpload = async function(destination?: string) {
+                        if (ACTIVITY) {
+                            if (!(await ACTIVITY.checkpoint())) {
+                                CANCELLATION_SOURCE.cancel();
+                                return;
+                            }
+                            ACTIVITY.stage('Uploading', f);
+                            ACTIVITY.update(GET_FILE_PATH_FOR_DISPLAY(f));
+                        }
                         const NOW = deploy_helpers.now();
 
                         if (arguments.length < 1) {
@@ -667,7 +759,7 @@ async function deployFilesToWithProgress(progress: deploy_helpers.ProgressContex
                         destination = `${deploy_helpers.toStringSafe(destination)} (${TARGET_NAME})`;
 
                         const PROGRESS_MSG = `🚀 ` +
-                                             (TOTAL_COUNT > 1 ? `(${(ITEMS_FOR_PROGRESS.length + 1)} / ${TOTAL_COUNT}) ` : '') + 
+                                             (TOTAL_COUNT > 1 ? `(${ITEMS_FOR_PROGRESS.length} / ${TOTAL_COUNT}) ` : '') +
                                              ME.t('deploy.deployingFile',
                                                   GET_FILE_PATH_FOR_DISPLAY(f), destination);
 
@@ -703,6 +795,12 @@ async function deployFilesToWithProgress(progress: deploy_helpers.ProgressContex
                             POPUP_STATS.succeeded.push( f );
                         }
 
+                        UPDATE_PROGRESS(LF,
+                            `${ME.t(err ? 'error' : 'ok')} ${GET_FILE_PATH_FOR_DISPLAY(f)}`,
+                            true);
+                        if (ACTIVITY) {
+                            ACTIVITY.progressFile(!!err);
+                        }
                         STOP_WATCH();
                     };
 
@@ -816,6 +914,10 @@ async function deployFilesToWithProgress(progress: deploy_helpers.ProgressContex
                 await Promise.resolve(
                     PI.uploadFiles(CTX)
                 );
+                if (ACTIVITY && ACTIVITY.isCanceled) {
+                    ACTIVITY.canceled();
+                    return;
+                }
 
                 // deployed
                 operationIndex = -1;
@@ -883,6 +985,9 @@ async function deployFilesToWithProgress(progress: deploy_helpers.ProgressContex
                 UPDATE_FINISHED_BTN(e);
             }
             finally {
+                if (ACTIVITY && POPUP_STATS.failed.length > 0 && ACTIVITY.entry.state !== 'canceled') {
+                    ACTIVITY.fail(`${POPUP_STATS.failed.length} file(s) failed. See Deploy Reloaded output.`);
+                }
                 deploy_helpers.applyFuncFor(
                     deploy_gui.showPopupWhenFinished,
                     ME
@@ -944,20 +1049,41 @@ export async function deployPackage(pkg: deploy_packages.Package, targetResolver
     }
 
     const PACKAGE_BTN = pkg.__button;
+    const PACKAGE_NAME = deploy_packages.getPackageName(pkg);
+    const ACTIVITY = deploy_activities.beginActivity(
+        ME,
+        PACKAGE_NAME,
+        async () => ME.deployPackage(pkg, targetResolver),
+        () => ME.output.show()
+    );
+    ACTIVITY.stage('Filtering', 'Scanning and filtering package files');
+    const STATUS = vscode.window.setStatusBarMessage(
+        `$(sync~spin) ${ME.t('packages.deploymentPreparing', PACKAGE_NAME)}`
+    );
+    let selectedTarget: deploy_targets.Target | false;
     try {
         if (PACKAGE_BTN) {
             PACKAGE_BTN.hide();
         }
 
+        ME.output.appendLine(ME.t('packages.deploymentStarted', PACKAGE_NAME));
+
         if (!ME.canBeHandledByMe(pkg)) {
             throw new Error(ME.t('pull.errors.invalidWorkspaceForPackage',
-                                 deploy_packages.getPackageName(pkg), ME.name));
+                                 PACKAGE_NAME, ME.name));
         }
 
         const RELOADER = async () => {
-            const FILES_FROM_FILTER = await ME.findFilesByFilter(
-                deploy_packages.preparePackageForFileFilter(pkg)
+            const PACKAGE_FILTER = deploy_packages.preparePackageForFileFilter(pkg);
+            const USE_FAST_GLOB = deploy_helpers.toBooleanSafe(
+                pkg.useFastGlob,
+                deploy_helpers.toBooleanSafe(ME.config && ME.config.useFastGlob)
             );
+            const FILES_FROM_FILTER = USE_FAST_GLOB
+                ? (await ME.findFilesByFilterFast(PACKAGE_FILTER)).map(file => Path.resolve(
+                    typeof file === 'string' ? file : file.path
+                ))
+                : await ME.findFilesByFilter(PACKAGE_FILTER);
             
             await deploy_packages.importPackageFilesFromGit(
                 pkg,
@@ -968,40 +1094,96 @@ export async function deployPackage(pkg: deploy_packages.Package, targetResolver
             return FILES_FROM_FILTER;
         };
 
-        const FILES_TO_DEPLOY = await RELOADER();
+        ACTIVITY.update('Scanning package include/exclude patterns');
+        const FILES_TO_DEPLOY = await vscode.window.withProgress({
+            location: vscode.ProgressLocation.Notification,
+            cancellable: false,
+            title: ME.t('packages.deploymentPreparing', PACKAGE_NAME),
+        }, async (progress) => {
+            progress.report({
+                message: ME.t('packages.deploymentScanning'),
+            });
+
+            const filteredFiles = await RELOADER();
+            progress.report({
+                message: `${filteredFiles.length} file(s) matched the package filters`,
+            });
+            return filteredFiles;
+        });
+        ACTIVITY.setMatchedFiles(FILES_TO_DEPLOY.length);
+        ACTIVITY.update(`${FILES_TO_DEPLOY.length} file(s) matched the package filters`);
         if (FILES_TO_DEPLOY.length < 1) {
+            ACTIVITY.canceled(ME.t('noFiles'));
             ME.showWarningMessage(
                 ME.t('noFiles')
             );
 
             return;
         }
+        if (!(await ACTIVITY.checkpoint())) {
+            ACTIVITY.canceled();
+            return;
+        }
 
+        ACTIVITY.stage('Target selection', 'Resolving deployment target');
         const TARGETS = deploy_helpers.applyFuncFor(deploy_packages.getTargetsOfPackage, ME)(
             pkg, targetResolver
         );
         if (false === TARGETS) {
+            ACTIVITY.canceled('No deployment target is configured');
             return;
         }
 
-        const SELECTED_TARGET = await deploy_targets.showTargetQuickPick(
+        selectedTarget = await deploy_targets.showTargetQuickPick(
             ME.context.extension,
             TARGETS.filter(t => deploy_targets.isVisibleForPackage(t, pkg)),
             {
                 placeHolder: ME.t('deploy.selectTarget'),
             }
         );
-        if (!SELECTED_TARGET) {
+        if (!selectedTarget) {
+            ACTIVITY.canceled();
+            ME.output.appendLine(ME.t('packages.deploymentCanceled', PACKAGE_NAME));
+            return;
+        }
+        ACTIVITY.setTarget(deploy_targets.getTargetName(selectedTarget));
+        if (!(await ACTIVITY.checkpoint())) {
+            ACTIVITY.canceled();
             return;
         }
 
+        ME.output.appendLine(
+            ME.t('packages.deploymentTarget',
+                 PACKAGE_NAME,
+                 deploy_targets.getTargetName(selectedTarget))
+        );
         await deploy_helpers.applyFuncFor(
             deployFilesTo, ME
         )(FILES_TO_DEPLOY,
-          SELECTED_TARGET,
-          RELOADER);
+          selectedTarget,
+          RELOADER,
+          ACTIVITY,
+          deploy_helpers.toBooleanSafe(pkg.deployIfNewer));
+
+        if (ACTIVITY.entry.state === 'running') {
+            ACTIVITY.succeed(`Deployed to ${deploy_targets.getTargetName(selectedTarget)}`);
+            await ME.showInformationMessage(
+                ME.t('packages.deploymentCompleted',
+                     PACKAGE_NAME,
+                     deploy_targets.getTargetName(selectedTarget))
+            );
+        }
+    }
+    catch (error) {
+        if (ACTIVITY.entry.state === 'canceling') {
+            ACTIVITY.canceled();
+        } else {
+            ACTIVITY.fail(error);
+        }
+        throw error;
     }
     finally {
+        deploy_helpers.tryDispose(STATUS);
         if (PACKAGE_BTN) {
             PACKAGE_BTN.show();
         }
@@ -1611,6 +1793,10 @@ export function registerDeployCommands(context: vscode.ExtensionContext) {
                     catch (e) {
                         deploy_log.CONSOLE
                                   .trace(e, 'extension.deploy.reloaded.deployPackageFiles(1)');
+                        await MP.__workspace.showErrorMessage(
+                            i18.t('packages.deploymentFailed',
+                                  deploy_packages.getPackageName(MP), e)
+                        );
                     }
                 }
             }

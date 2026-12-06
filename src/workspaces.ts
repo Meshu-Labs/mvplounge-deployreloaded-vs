@@ -1300,11 +1300,11 @@ export class Workspace extends deploy_helpers.WorkspaceBase implements deploy_co
         }
 
         let patterns = deploy_helpers.asArray(filter.files).map(p => {
-            return deploy_helpers.toStringSafe(p);
+            return deploy_helpers.toStringSafe(p).replace(/^\/+/, '');
         }).filter(p => !deploy_helpers.isEmptyString(p));
 
         let exclude = deploy_helpers.asArray(filter.exclude).map(e => {
-            return deploy_helpers.toStringSafe(e);
+            return deploy_helpers.toStringSafe(e).replace(/^\/+/, '');
         }).filter(e => !deploy_helpers.isEmptyString(e));
 
         const DEFAULT_OPTS: deploy_helpers.FastGlobOptions = {

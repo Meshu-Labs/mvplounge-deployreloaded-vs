@@ -373,7 +373,13 @@ export interface Translation {
             unknownOperationType?: string;
         };
         defaultName?: string;
+        deploymentCanceled?: string;
+        deploymentCompleted?: string;
         deploymentFailed?: string;
+        deploymentPreparing?: string;
+        deploymentScanning?: string;
+        deploymentStarted?: string;
+        deploymentTarget?: string;
         noneFound?: string;
         selectPackage?: string;
         virtualTarget?: string;

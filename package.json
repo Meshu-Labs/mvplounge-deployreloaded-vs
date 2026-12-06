@@ -85,8 +85,65 @@
             "command": "extension.deploy.reloaded.showTools",
             "title": "Tools ...",
             "category": "Deploy Reloaded"
+         },
+         {
+            "command": "extension.deploy.reloaded.activities.show",
+            "title": "Show Activities",
+            "category": "MVPL | Deploy"
+         },
+         {
+            "command": "extension.deploy.reloaded.activities.pause",
+            "title": "Pause Deployment",
+            "category": "MVPL | Deploy"
+         },
+         {
+            "command": "extension.deploy.reloaded.activities.resume",
+            "title": "Resume Deployment",
+            "category": "MVPL | Deploy"
+         },
+         {
+            "command": "extension.deploy.reloaded.activities.cancel",
+            "title": "Cancel Deployment",
+            "category": "MVPL | Deploy"
+         },
+         {
+            "command": "extension.deploy.reloaded.activities.retry",
+            "title": "Retry Deployment",
+            "category": "MVPL | Deploy"
+         },
+         {
+            "command": "extension.deploy.reloaded.activities.refresh",
+            "title": "Refresh",
+            "category": "MVPL | Deploy"
+         },
+         {
+            "command": "extension.deploy.reloaded.activities.clear",
+            "title": "Clear Completed",
+            "category": "MVPL | Deploy"
+         },
+         {
+            "command": "extension.deploy.reloaded.activities.clearCanceled",
+            "title": "Clear Canceled",
+            "category": "MVPL | Deploy"
          }
       ],
+      "viewsContainers": {
+         "activitybar": [
+            {
+               "id": "deployReloaded",
+               "title": "MVPL | Deploy",
+               "icon": "icon.png"
+            }
+         ]
+      },
+      "views": {
+         "deployReloaded": [
+            {
+               "id": "deployReloadedActivities",
+               "name": "Activities"
+            }
+         ]
+      },
       "keybindings": [
          {
             "command": "extension.deploy.reloaded.deployWorkspace",
@@ -164,6 +221,45 @@
             {
                "command": "extension.deploy.reloaded.currentFileOrFolder",
                "group": "deployreloaded"
+            }
+         ],
+         "view/title": [
+            {
+               "command": "extension.deploy.reloaded.activities.refresh",
+               "when": "view == deployReloadedActivities",
+               "group": "navigation@1"
+            },
+            {
+               "command": "extension.deploy.reloaded.activities.clear",
+               "when": "view == deployReloadedActivities",
+               "group": "navigation@2"
+            },
+            {
+               "command": "extension.deploy.reloaded.activities.clearCanceled",
+               "when": "view == deployReloadedActivities",
+               "group": "navigation@3"
+            }
+         ],
+         "view/item/context": [
+            {
+               "command": "extension.deploy.reloaded.activities.pause",
+               "when": "view == deployReloadedActivities && viewItem == deployActivity.running",
+               "group": "inline@1"
+            },
+            {
+               "command": "extension.deploy.reloaded.activities.cancel",
+               "when": "view == deployReloadedActivities && viewItem =~ /deployActivity\\.(running|paused)/",
+               "group": "inline@2"
+            },
+            {
+               "command": "extension.deploy.reloaded.activities.resume",
+               "when": "view == deployReloadedActivities && viewItem == deployActivity.paused",
+               "group": "inline@1"
+            },
+            {
+               "command": "extension.deploy.reloaded.activities.retry",
+               "when": "view == deployReloadedActivities && viewItem =~ /deployActivity\\.(failed|canceled)/",
+               "group": "inline@3"
             }
          ]
       },
@@ -997,6 +1093,11 @@
                            "description": {
                               "description": "A description for that package.",
                               "type": "string"
+                           },
+                           "deployIfNewer": {
+                              "description": "For supported targets, skip files when the mapped destination already has the same size and an equal or newer modification time.",
+                              "type": "boolean",
+                              "default": false
                            },
                            "exclude": {
                               "description": "A list of one or more (glob) patterns of files, that should be execluded from deployment.",

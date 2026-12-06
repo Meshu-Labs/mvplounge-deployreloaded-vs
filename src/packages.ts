@@ -104,6 +104,10 @@ export interface Package extends deploy_values.Applyable,
      */
     readonly pauseFilesFor?: number;
     /**
+     * Deploy a file only when the local version is newer or differs in size for supported targets.
+     */
+    readonly deployIfNewer?: boolean;
+    /**
      * Deletes a file of this package, if it has been deleted from a workspace.
      */
     readonly removeOnChange?: PackageDeploySettings;

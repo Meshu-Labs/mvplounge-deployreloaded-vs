@@ -8,3 +8,4 @@ node_modules
 /tsdoc
 /.vscode/vscode-kanban.json
 /.vscode/vscode-kanban.filter
+/.tmp/
