@@ -777,88 +777,30 @@ export async function getScopeDirectoriesForTargetFolderMappings(target: Target)
     }
 
     const WORKSPACE = target.__workspace;
-    const CFG = WORKSPACE.config;
-
-    let useFastGlob = target.useFastGlob;
-    if (CFG) {
-        useFastGlob = deploy_helpers.toBooleanSafe(useFastGlob,
-                                                   deploy_helpers.toBooleanSafe(CFG.useFastGlob));
-    }
-    useFastGlob = deploy_helpers.toBooleanSafe(useFastGlob);
-
-    let patterns: string[] = [];
-    
     const MAPPINGS = target.mappings;
+    const DIRS: string[] = [];
+
     if (deploy_helpers.isObject(MAPPINGS)) {
-        for (const P in MAPPINGS) {
-            if (!deploy_helpers.isEmptyString(P)) {
-                patterns.push(P);
+        for (const pattern in MAPPINGS) {
+            if (deploy_helpers.isEmptyString(pattern)) {
+                continue;
+            }
+
+            const wildcardIndex = pattern.search(/[!*?\[\]{}()]/);
+            let root = wildcardIndex < 0 ? pattern : pattern.substr(0, wildcardIndex);
+            root = deploy_helpers.normalizePath(root).replace(/^\/+|\/+$/g, '');
+            if (!root) {
+                root = '.';
+            }
+
+            const absoluteRoot = Path.resolve(WORKSPACE.rootPath, root);
+            if (DIRS.indexOf(absoluteRoot) < 0) {
+                DIRS.push(absoluteRoot);
             }
         }
     }
 
-    patterns = Enumerable.from(patterns)
-                         .distinct()
-                         .toArray();
-
-    let dirs: string[] = [];
-
-    if (patterns.length > 0) {
-        let filesAndFolder: string[] = [];
-
-        let itemAdder: () => Promise<void>;
-
-        if (useFastGlob) {
-            filesAndFolder = (await WORKSPACE.findFilesByFilterFast({
-                files: patterns,
-            }, {
-                absolute: true,
-                dot: true,
-                nocase: true,
-                onlyDirectories: true,
-                onlyFiles: false,
-            })).map((x: string) => {
-                return Path.resolve(x);
-            });
-
-            itemAdder = async () => {
-                dirs = filesAndFolder;
-            };
-        } else {
-            filesAndFolder = await WORKSPACE.findFilesByFilter({
-                files: patterns,
-            }, {
-                absolute: true,
-                dot: true,
-                nocase: true,
-                nodir: false,
-                nosort: true,
-                nounique: false,
-            });
-
-            itemAdder = async () => {
-                for (const FF of filesAndFolder) {
-                    let dirToAdd: string;
-        
-                    if (await deploy_helpers.isDirectory(FF, false)) {
-                        dirToAdd = FF;
-                    }
-                    else {
-                        dirToAdd = Path.dirname(FF);
-                    }
-        
-                    dirToAdd = Path.resolve(dirToAdd);
-                    if (dirs.indexOf(dirToAdd) < 0) {
-                        dirs.push(dirToAdd);
-                    }
-                }
-            };
-        }
-
-        await itemAdder();
-    }
-
-    return dirs;
+    return DIRS;
 }
 
 /**
