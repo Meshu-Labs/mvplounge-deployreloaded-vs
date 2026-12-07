@@ -485,6 +485,7 @@ async function deployFilesToWithProgress(progress: deploy_helpers.ProgressContex
         true
     );
     if (PREPARE_CANCELLED) {
+        ACTIVITY && ACTIVITY.canceled('Target preparation canceled');
         return;
     }
 
@@ -522,6 +523,7 @@ async function deployFilesToWithProgress(progress: deploy_helpers.ProgressContex
 
     const PLUGINS = ME.getUploadPlugins(target);
     if (PLUGINS.length < 1) {
+        ACTIVITY && ACTIVITY.fail(ME.t('targets.noPluginsFound'));
         ME.showWarningMessage(
             ME.t('targets.noPluginsFound')
         );
@@ -908,7 +910,8 @@ async function deployFilesToWithProgress(progress: deploy_helpers.ProgressContex
                 , true);
                 if (BEFORE_DEPLOY_ABORTED) {
                     SHOW_CANCELED_BY_OPERATIONS_MESSAGE();
-                    continue;
+                    ACTIVITY && ACTIVITY.canceled('Before-deploy operation canceled');
+                    return;
                 }
 
                 await Promise.resolve(
@@ -958,7 +961,8 @@ async function deployFilesToWithProgress(progress: deploy_helpers.ProgressContex
                 , true);
                 if (AFTER_DEPLOY_ABORTED) {
                     SHOW_CANCELED_BY_OPERATIONS_MESSAGE();
-                    continue;
+                    ACTIVITY && ACTIVITY.canceled('After-deploy operation canceled');
+                    return;
                 }
 
                 if (files.length > 1) {
@@ -1110,6 +1114,7 @@ export async function deployPackage(pkg: deploy_packages.Package, targetResolver
             });
             return filteredFiles;
         });
+        deploy_helpers.tryDispose(STATUS);
         ACTIVITY.setMatchedFiles(FILES_TO_DEPLOY.length);
         ACTIVITY.update(`${FILES_TO_DEPLOY.length} file(s) matched the package filters`);
         if (FILES_TO_DEPLOY.length < 1) {

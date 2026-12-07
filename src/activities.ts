@@ -35,6 +35,7 @@ class ActivityStore {
     private readonly changed = new vscode.EventEmitter<void>();
     private readonly entries: ActivityEntry[] = [];
     private readonly workspaceActivities = new WeakMap<object, ActivityEntry>();
+    private readonly waiters = new WeakMap<ActivityEntry, Array<() => void>>();
     private nextId = 1;
 
     public readonly onDidChange = this.changed.event;
@@ -74,6 +75,20 @@ class ActivityStore {
 
     public update(entry: ActivityEntry): void {
         this.changed.fire();
+    }
+
+    public wait(entry: ActivityEntry): Promise<void> {
+        return new Promise<void>(resolve => {
+            const waiters = this.waiters.get(entry) || [];
+            waiters.push(resolve);
+            this.waiters.set(entry, waiters);
+        });
+    }
+
+    public release(entry: ActivityEntry): void {
+        const waiters = this.waiters.get(entry) || [];
+        this.waiters.delete(entry);
+        waiters.forEach(resolve => resolve());
     }
 
     public clearCompleted(): void {
@@ -116,8 +131,6 @@ class ActivityStore {
 }
 
 export class ActivityHandle {
-    private waiters: Array<() => void> = [];
-
     constructor(private readonly store: ActivityStore, public readonly entry: ActivityEntry) {
     }
 
@@ -193,7 +206,7 @@ export class ActivityHandle {
     public async checkpoint(): Promise<boolean> {
         while (this.entry.state === 'paused' || this.entry.state === 'running') {
             if (this.entry.state === 'paused') {
-                await new Promise<void>((resolve) => this.waiters.push(resolve));
+                await this.store.wait(this.entry);
                 continue;
             }
             return true;
@@ -247,6 +260,7 @@ export class ActivityHandle {
         if (!this.store.isActive(this.entry)) {
             return;
         }
+        this.entry.percent = 100;
         this.finish('succeeded', detail);
     }
 
@@ -279,9 +293,7 @@ export class ActivityHandle {
     }
 
     private releaseWaiters(): void {
-        const waiters = this.waiters;
-        this.waiters = [];
-        waiters.forEach(resolve => resolve());
+        this.store.release(this.entry);
     }
 }
 
